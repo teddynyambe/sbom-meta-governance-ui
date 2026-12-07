@@ -1,0 +1,322 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Knowledge graph</title>
+<style>
+  :root {
+    --bg: #f6f7f9; --panel: #ffffff; --ink: #1c2330; --muted: #5f6b7a; --line: #d8dde5;
+    --build: #2563a8; --operating: #b45f06; --federated: #2f7d4f; --struct: #6b5aa6;
+    --unresolved: #9aa3ae; --alert: #c0392b; --edge: #aab3bf; --flash: #f2c200;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #12161c; --panel: #1a2029; --ink: #e6eaf0; --muted: #95a1b0; --line: #2c3541;
+      --build: #6aa5e8; --operating: #e9a04b; --federated: #6cc08b; --struct: #a99be0;
+      --unresolved: #6d7783; --alert: #ef7a6d; --edge: #4a5665; --flash: #ffd84a;
+    }
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; }
+  body { background: var(--bg); color: var(--ink); font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif;
+         display: grid; grid-template-rows: auto 1fr; }
+  header { display: flex; flex-wrap: wrap; gap: 10px 16px; align-items: center; padding: 10px 16px;
+           background: var(--panel); border-bottom: 1px solid var(--line); }
+  header h1 { font-size: 15px; margin: 0; font-weight: 650; }
+  header .site { color: var(--muted); }
+  header form { display: flex; gap: 6px; margin-left: auto; }
+  input, select, button { font: inherit; color: var(--ink); background: var(--bg); border: 1px solid var(--line);
+                          border-radius: 6px; padding: 5px 9px; }
+  button { cursor: pointer; }
+  button:hover { border-color: var(--muted); }
+  main { display: grid; grid-template-columns: 1fr 340px; min-height: 0; }
+  #stage { position: relative; min-height: 0; }
+  canvas { width: 100%; height: 100%; display: block; cursor: grab; }
+  canvas.dragging { cursor: grabbing; }
+  #legend { position: absolute; left: 12px; bottom: 12px; background: var(--panel); border: 1px solid var(--line);
+            border-radius: 8px; padding: 8px 10px; font-size: 12px; color: var(--muted); }
+  #legend span { display: inline-flex; align-items: center; gap: 5px; margin-right: 10px; white-space: nowrap; }
+  #legend i { width: 10px; height: 10px; border-radius: 50%; display: inline-block; }
+  #note { position: absolute; left: 12px; top: 12px; font-size: 12px; color: var(--muted); max-width: 70%; }
+  aside { background: var(--panel); border-left: 1px solid var(--line); overflow-y: auto; padding: 12px 14px; }
+  aside h2 { font-size: 12px; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); margin: 16px 0 6px; }
+  aside h2:first-child { margin-top: 0; }
+  .row { padding: 5px 0; border-bottom: 1px solid var(--line); font-size: 13px; overflow-wrap: anywhere; }
+  .row small { color: var(--muted); display: block; }
+  .row a { color: inherit; text-decoration: underline dotted; cursor: pointer; }
+  .tag { font-size: 11px; padding: 1px 6px; border-radius: 9px; border: 1px solid currentColor; margin-right: 4px; }
+  .build { color: var(--build); } .operating { color: var(--operating); } .federated { color: var(--federated); }
+  .alert { color: var(--alert); }
+  .empty { color: var(--muted); font-size: 13px; }
+  .new { animation: flash 2.5s ease-out; }
+  @keyframes flash { from { background: color-mix(in srgb, var(--flash) 45%, transparent); } to { background: transparent; } }
+  @media (max-width: 800px) { main { grid-template-columns: 1fr; grid-template-rows: 60vh auto; }
+                              aside { border-left: 0; border-top: 1px solid var(--line); } }
+</style>
+</head>
+<body>
+<header>
+  <h1>Knowledge graph</h1>
+  <span class="site" id="site">connecting…</span>
+  <form id="search">
+    <input id="focus" list="names" placeholder="component, e.g. bash" autocomplete="off" size="22">
+    <datalist id="names"></datalist>
+    <select id="depth" title="How many dependency steps to show">
+      <option value="1">1 step</option><option value="2">2 steps</option><option value="3">3 steps</option>
+    </select>
+    <button type="submit">Show</button>
+    <button type="button" id="overview">Overview</button>
+  </form>
+</header>
+<main>
+  <div id="stage">
+    <canvas id="canvas"></canvas>
+    <div id="note"></div>
+    <div id="legend">
+      <span><i style="background:var(--build)"></i>build environment</span>
+      <span><i style="background:var(--operating)"></i>operating environment</span>
+      <span><i style="background:var(--federated)"></i>received from a peer</span>
+      <span><i style="background:var(--struct)"></i>build, image, device, peer</span>
+      <span><i style="border:2px solid var(--alert)"></i>version drift</span>
+    </div>
+  </div>
+  <aside>
+    <h2>Selected</h2><div id="selected" class="empty">Click a node.</div>
+    <h2>Version drift</h2><div id="drift"></div>
+    <h2>Federated evidence</h2><div id="federation"></div>
+    <h2>Changes</h2><div id="changes"></div>
+  </aside>
+</main>
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+const canvas = $("canvas"), ctx = canvas.getContext("2d");
+const css = name => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+const api = (path, opts) => fetch(path, opts).then(r => r.json());
+
+let nodes = [], edges = [], byId = new Map();
+let view = {x: 0, y: 0, k: 1}, focus = "", depth = 1, lastSeq = 0, firstLoad = true;
+let selected = null, hover = null, heat = 1, flashUntil = new Map();
+
+function colour(n) {
+  if (n.type === "Unresolved") return css("--unresolved");
+  if (n.type !== "SoftwareComponent") return css("--struct");
+  const kinds = n.kinds || [];
+  if (kinds.includes("build")) return css("--build");
+  if (kinds.includes("federated")) return css("--federated");
+  return css("--operating");
+}
+const radius = n => n.type === "SoftwareComponent" || n.type === "Unresolved" ? (n.name === focus ? 9 : 6) : 11;
+
+async function loadGraph() {
+  const data = await api(`/api/graph?focus=${encodeURIComponent(focus)}&depth=${depth}`);
+  const old = byId;
+  byId = new Map();
+  nodes = data.nodes.map(n => {
+    const prev = old.get(n.id);
+    const angle = Math.random() * 6.283, r = 80 + Math.random() * 200;
+    const node = Object.assign(n, prev ? {x: prev.x, y: prev.y} : {x: Math.cos(angle) * r, y: Math.sin(angle) * r}, {vx: 0, vy: 0});
+    if (!prev && !firstLoad) flashUntil.set(n.id, performance.now() + 6000);
+    byId.set(n.id, node);
+    return node;
+  });
+  edges = data.edges.filter(e => byId.has(e.from) && byId.has(e.to)).map(e => ({a: byId.get(e.from), b: byId.get(e.to), type: e.type}));
+  if (selected) selected = byId.get(selected.id) || null;
+  heat = 1;
+  $("note").textContent = focus
+    ? `Showing ${focus}, what it depends on (${depth} step${depth > 1 ? "s" : ""}) and what requires it. ${data.nodes.length} nodes.`
+    : data.total_components > 60
+      ? `${data.total_components} components in the graph. Showing local builds and what changed, drifted or was requested from a peer, with direct dependencies. Search for a component to see more.`
+      : `Whole graph: ${data.nodes.length} nodes.`;
+  if (data.truncated) $("note").textContent += " (truncated)";
+  firstLoad = false;
+}
+
+// A small force-directed layout: repulsion between all nodes, springs along edges, pull to centre.
+function step() {
+  if (heat < 0.02) return;
+  const n = nodes.length, rep = n > 60 ? 9000 : 5200, spring = 0.03, rest = n > 150 ? 80 : n > 60 ? 130 : n < 25 ? 150 : 105;
+  for (let i = 0; i < n; i++) {
+    const a = nodes[i];
+    for (let j = i + 1; j < n; j++) {
+      const b = nodes[j];
+      let dx = a.x - b.x, dy = a.y - b.y, d2 = dx * dx + dy * dy + 0.01;
+      if (d2 > 250000) continue;
+      const f = rep / d2, d = Math.sqrt(d2);
+      dx = dx / d * f; dy = dy / d * f;
+      a.vx += dx; a.vy += dy; b.vx -= dx; b.vy -= dy;
+    }
+    a.vx -= a.x * 0.0025; a.vy -= a.y * 0.0025;
+  }
+  for (const e of edges) {
+    const dx = e.b.x - e.a.x, dy = e.b.y - e.a.y, d = Math.sqrt(dx * dx + dy * dy) + 0.01;
+    const structural = e.type !== "depends on";
+    const f = (d - (structural ? rest * 1.6 : rest)) * spring * (structural ? 0.25 : 1);
+    e.a.vx += dx / d * f; e.a.vy += dy / d * f; e.b.vx -= dx / d * f; e.b.vy -= dy / d * f;
+  }
+  for (const node of nodes) {
+    if (node === dragNode) { node.vx = node.vy = 0; continue; }
+    node.vx *= 0.82; node.vy *= 0.82;
+    const speed = Math.hypot(node.vx, node.vy), cap = 30;
+    if (speed > cap) { node.vx *= cap / speed; node.vy *= cap / speed; }
+    node.x += node.vx * heat; node.y += node.vy * heat;
+  }
+  heat *= 0.992;
+}
+
+function draw() {
+  const dpr = window.devicePixelRatio || 1, w = canvas.clientWidth, h = canvas.clientHeight;
+  if (canvas.width !== w * dpr || canvas.height !== h * dpr) { canvas.width = w * dpr; canvas.height = h * dpr; }
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, w, h);
+  ctx.translate(w / 2 + view.x, h / 2 + view.y);
+  ctx.scale(view.k, view.k);
+  const ink = css("--ink"), muted = css("--muted"), edgeCol = css("--edge"), alert = css("--alert"), flash = css("--flash");
+  const active = selected || hover;
+  ctx.lineWidth = 1 / view.k;
+  for (const e of edges) {
+    const lit = active && (e.a === active || e.b === active);
+    ctx.strokeStyle = lit ? ink : edgeCol;
+    ctx.globalAlpha = active && !lit ? 0.25 : (e.type === "depends on" ? 0.9 : 0.45);
+    ctx.setLineDash(e.type === "depends on" ? [] : [4 / view.k, 4 / view.k]);
+    const dx = e.b.x - e.a.x, dy = e.b.y - e.a.y, d = Math.hypot(dx, dy) || 1, rb = radius(e.b) + 2;
+    const tx = e.b.x - dx / d * rb, ty = e.b.y - dy / d * rb;
+    ctx.beginPath(); ctx.moveTo(e.a.x, e.a.y); ctx.lineTo(tx, ty); ctx.stroke();
+    ctx.setLineDash([]);
+    const ah = 6 / Math.sqrt(view.k), ang = Math.atan2(dy, dx);
+    ctx.fillStyle = ctx.strokeStyle;
+    ctx.beginPath(); ctx.moveTo(tx, ty);
+    ctx.lineTo(tx - ah * Math.cos(ang - 0.4), ty - ah * Math.sin(ang - 0.4));
+    ctx.lineTo(tx - ah * Math.cos(ang + 0.4), ty - ah * Math.sin(ang + 0.4));
+    ctx.fill();
+    if (lit && view.k > 0.6) {
+      ctx.globalAlpha = 1; ctx.fillStyle = muted; ctx.font = `${10 / view.k}px system-ui`;
+      ctx.textAlign = "center"; ctx.fillText(e.type, (e.a.x + e.b.x) / 2, (e.a.y + e.b.y) / 2 - 3 / view.k);
+    }
+  }
+  ctx.globalAlpha = 1;
+  const now = performance.now();
+  const labelAll = nodes.length <= 45 || view.k > 1.6;
+  for (const n of nodes) {
+    const r = radius(n), neighbour = active && edges.some(e => (e.a === active && e.b === n) || (e.b === active && e.a === n));
+    ctx.globalAlpha = active && n !== active && !neighbour ? 0.35 : 1;
+    if ((flashUntil.get(n.id) || 0) > now) {
+      ctx.beginPath(); ctx.arc(n.x, n.y, r + 7 + 3 * Math.sin(now / 150), 0, 6.283);
+      ctx.fillStyle = flash; ctx.globalAlpha *= 0.55; ctx.fill(); ctx.globalAlpha = 1;
+    }
+    ctx.beginPath();
+    if (n.type === "SoftwareComponent" || n.type === "Unresolved") ctx.arc(n.x, n.y, r, 0, 6.283);
+    else ctx.rect(n.x - r, n.y - r * 0.75, r * 2, r * 1.5);
+    ctx.fillStyle = colour(n); ctx.fill();
+    if ((n.kinds || []).includes("build") && (n.kinds || []).includes("operating")) {   // built and deployed
+      ctx.lineWidth = 2.5 / view.k; ctx.strokeStyle = css("--operating"); ctx.stroke();
+    }
+    if (n.drift) { ctx.beginPath(); ctx.arc(n.x, n.y, r + 3.5, 0, 6.283); ctx.lineWidth = 2 / view.k; ctx.strokeStyle = alert; ctx.stroke(); }
+    if (n === selected) { ctx.beginPath(); ctx.arc(n.x, n.y, r + 6, 0, 6.283); ctx.lineWidth = 1.5 / view.k; ctx.strokeStyle = ink; ctx.stroke(); }
+    if (labelAll || n === active || neighbour || n.name === focus || n.type !== "SoftwareComponent" || n.drift || (flashUntil.get(n.id) || 0) > now) {
+      ctx.fillStyle = ink; ctx.font = `${(n.type === "SoftwareComponent" ? 11 : 12) / Math.max(view.k, 0.75)}px system-ui`;
+      ctx.textAlign = "center"; ctx.fillText(n.label, n.x, n.y + r + 13 / Math.max(view.k, 0.75));
+    }
+  }
+  ctx.globalAlpha = 1;
+}
+
+function frame() { step(); draw(); requestAnimationFrame(frame); }
+
+// Pointer handling: drag a node, pan the background, wheel to zoom, click to select.
+let dragNode = null, panning = false, last = null, moved = false;
+function toWorld(ev) {
+  const r = canvas.getBoundingClientRect();
+  return {x: (ev.clientX - r.left - r.width / 2 - view.x) / view.k, y: (ev.clientY - r.top - r.height / 2 - view.y) / view.k};
+}
+function pick(ev) {
+  const p = toWorld(ev); let best = null, bestD = Infinity;
+  for (const n of nodes) { const d = Math.hypot(n.x - p.x, n.y - p.y); if (d < radius(n) + 6 / view.k && d < bestD) { best = n; bestD = d; } }
+  return best;
+}
+canvas.addEventListener("pointerdown", ev => {
+  canvas.setPointerCapture(ev.pointerId); moved = false; last = {x: ev.clientX, y: ev.clientY};
+  dragNode = pick(ev); panning = !dragNode; canvas.classList.add("dragging");
+});
+canvas.addEventListener("pointermove", ev => {
+  if (dragNode) { const p = toWorld(ev); dragNode.x = p.x; dragNode.y = p.y; heat = Math.max(heat, 0.3); moved = true; }
+  else if (panning) { view.x += ev.clientX - last.x; view.y += ev.clientY - last.y; if (Math.hypot(ev.clientX - last.x, ev.clientY - last.y) > 1) moved = true; last = {x: ev.clientX, y: ev.clientY}; }
+  else hover = pick(ev);
+});
+canvas.addEventListener("pointerup", ev => {
+  if (!moved) { selected = pick(ev); showSelected(); }
+  dragNode = null; panning = false; canvas.classList.remove("dragging");
+});
+canvas.addEventListener("wheel", ev => {
+  ev.preventDefault();
+  const before = toWorld(ev), k = Math.min(4, Math.max(0.15, view.k * Math.exp(-ev.deltaY * 0.0015)));
+  view.k = k; const after = toWorld(ev);
+  view.x += (after.x - before.x) * k; view.y += (after.y - before.y) * k;
+}, {passive: false});
+canvas.addEventListener("dblclick", ev => { const n = pick(ev); if (n && n.name) setFocus(n.name); });
+
+async function showSelected() {
+  const box = $("selected");
+  if (!selected) { box.className = "empty"; box.textContent = "Click a node."; return; }
+  box.className = "";
+  if (!selected.name || selected.type === "Unresolved") {
+    box.innerHTML = `<div class="row"><b>${esc(selected.label)}</b><small>${esc(selected.type)}</small></div>`; return;
+  }
+  const d = await api("/api/component?name=" + encodeURIComponent(selected.name));
+  box.innerHTML = `<div class="row"><b>${esc(d.name)}</b> <a data-focus="${esc(d.name)}">show neighbourhood</a></div>` +
+    d.held.map(h => `<div class="row"><span class="tag ${esc(h.kind)}">${esc(h.kind)}</span><b>${esc(h.version)}</b>
+      <small>${esc(h.label)}${h.depends_on.length ? "<br>depends on: " + h.depends_on.map(esc).join(", ") : ""}</small></div>`).join("") +
+    (d.dependents.length ? `<div class="row"><small>required by: ${d.dependents.slice(0, 25).map(esc).join(", ")}${d.dependents.length > 25 ? " …" : ""}</small></div>` : "");
+}
+
+function setFocus(name) { focus = name; $("focus").value = name; view = {x: 0, y: 0, k: 1}; byId = new Map(); firstLoad = true; loadGraph(); }
+document.addEventListener("click", ev => { const f = ev.target.dataset && ev.target.dataset.focus; if (f) setFocus(f); });
+$("search").addEventListener("submit", ev => { ev.preventDefault(); depth = +$("depth").value; setFocus($("focus").value.trim()); });
+$("overview").addEventListener("click", () => setFocus(""));
+$("focus").addEventListener("input", async ev => {
+  const q = ev.target.value.trim(); if (q.length < 2) return;
+  const names = await api("/api/components?limit=20&q=" + encodeURIComponent(q));
+  $("names").innerHTML = names.map(n => `<option value="${esc(n)}">`).join("");
+});
+
+async function poll() {
+  try {
+    const status = await api("/api/status");
+    const total = Object.values(status.sources).reduce((a, s) => a + s.components, 0);
+    $("site").textContent = `site ${status.site} · ${Object.keys(status.sources).length} sources · ${total} component records`;
+    const drift = await api("/api/drift");
+    $("drift").innerHTML = drift.length ? drift.slice(0, 30).map(d => `<div class="row"><a data-focus="${esc(d.component)}"><b>${esc(d.component)}</b></a>
+      <small><span class="build">built ${esc(d.build)}</span> · <span class="operating">deployed ${esc(d.operating)}</span></small></div>`).join("")
+      : `<div class="empty">None: built and deployed versions agree.</div>`;
+    $("federation").innerHTML = status.federation.length ? status.federation.map(f => `<div class="row">
+      <a data-focus="${esc(f.component)}"><b>${esc(f.component)}</b></a> from ${esc(f.peer)}
+      <span class="tag ${f.status === "fresh" ? "federated" : "alert"}">${esc(f.status)}</span>
+      <small>${f.version ? "version " + esc(f.version) + " · issued " + esc(f.issued) : esc(f.detail || "")}</small></div>`).join("")
+      : `<div class="empty">No evidence requested from other sites.</div>`;
+    const events = await api("/api/changes?since=0&limit=60");
+    const newest = events.length ? events[events.length - 1].seq : 0;
+    $("changes").innerHTML = events.slice().reverse().map(e => `<div class="row ${e.seq > lastSeq && lastSeq ? "new" : ""}">
+      ${e.component ? `<a data-focus="${esc(e.component)}">${esc(e.text)}</a>` : esc(e.text)}
+      <small><span class="${esc(e.source_kind)}">${esc(e.source)}</span> · ${esc(e.time.slice(11, 19))} UTC</small></div>`).join("")
+      || `<div class="empty">No changes recorded yet.</div>`;
+    if (newest > lastSeq) {
+      if (lastSeq) {
+        const names = new Set(events.filter(e => e.seq > lastSeq && e.component).map(e => e.component));
+        await loadGraph();
+        for (const n of nodes) if (names.has(n.name)) flashUntil.set(n.id, performance.now() + 8000);
+      }
+      lastSeq = newest;
+    }
+  } catch (err) { $("site").textContent = "daemon not reachable"; }
+}
+
+// A link can open a neighbourhood directly: /ui/?focus=bash&depth=2
+const params = new URLSearchParams(location.search);
+if (params.get("focus")) { focus = params.get("focus"); $("focus").value = focus; }
+if (["1", "2", "3"].includes(params.get("depth"))) { depth = +params.get("depth"); $("depth").value = depth; }
+loadGraph().then(() => { frame(); poll(); setInterval(poll, 2000); });
+</script>
+</body>
+</html>
