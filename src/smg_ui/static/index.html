@@ -47,7 +47,21 @@
   .row a { color: inherit; text-decoration: underline dotted; cursor: pointer; }
   .tag { font-size: 11px; padding: 1px 6px; border-radius: 9px; border: 1px solid currentColor; margin-right: 4px; }
   .build { color: var(--build); } .operating { color: var(--operating); } .federated { color: var(--federated); }
+  .offer { color: var(--federated); }
   .alert { color: var(--alert); }
+  .card { border: 1px solid var(--line); border-left: 4px solid var(--federated); border-radius: 6px; padding: 8px 10px;
+          margin: 6px 0; font-size: 13px; overflow-wrap: anywhere; }
+  .card.risk { border-left-color: var(--alert); }
+  .card.declined { border-left-color: var(--unresolved); }
+  .card small { color: var(--muted); display: block; margin-top: 3px; }
+  .card .actions { display: flex; gap: 6px; margin-top: 8px; }
+  .card button { padding: 3px 10px; }
+  .cve { display: block; margin-top: 3px; }
+  .cve a { color: inherit; }
+  .sev { font-size: 11px; padding: 0 6px; border-radius: 9px; border: 1px solid currentColor; margin-left: 4px; text-transform: uppercase; }
+  .sev.critical, .sev.high { color: var(--alert); } .sev.medium { color: var(--operating); } .sev.low, .sev.none { color: var(--muted); }
+  #legend i.ring { background: transparent; border: 2px dashed var(--federated); }
+  #legend i.badge { background: var(--alert); width: 8px; height: 8px; }
   .empty { color: var(--muted); font-size: 13px; }
   .new { animation: flash 2.5s ease-out; }
   @keyframes flash { from { background: color-mix(in srgb, var(--flash) 45%, transparent); } to { background: transparent; } }
@@ -79,9 +93,12 @@
       <span><i style="background:var(--federated)"></i>received from a peer</span>
       <span><i style="background:var(--struct)"></i>build, image, device, peer</span>
       <span><i style="border:2px solid var(--alert)"></i>version drift</span>
+      <span><i class="ring"></i>offered by a peer, not adopted</span>
+      <span><i class="badge"></i>vulnerability reported</span>
     </div>
   </div>
   <aside>
+    <h2>Decisions</h2><div id="offers"></div>
     <h2>Selected</h2><div id="selected" class="empty">Click a node.</div>
     <h2>Version drift</h2><div id="drift"></div>
     <h2>Federated evidence</h2><div id="federation"></div>
@@ -108,7 +125,14 @@ function colour(n) {
   if (kinds.includes("federated")) return css("--federated");
   return css("--operating");
 }
-const radius = n => n.type === "SoftwareComponent" || n.type === "Unresolved" ? (n.name === focus ? 9 : 6) : 11;
+const offerOnly = n => n.offer && !(n.kinds || []).some(k => k !== "offer");
+const rank = {none: 0, low: 1, medium: 2, high: 3, critical: 4};
+const worst = vulns => (vulns || []).slice().sort((a, b) => (b.score || 0) - (a.score || 0))[0];
+const offerEdge = e => e.type === "available, not adopted" || e.type === "declined";
+const cveList = vulns => (vulns || []).length ? vulns.map(v => `<span class="cve"><a href="https://nvd.nist.gov/vuln/detail/${encodeURIComponent(v.id)}" target="_blank" rel="noopener">${esc(v.id)}</a>
+    <span class="sev ${esc(v.severity)}">${esc(v.severity)} ${esc(v.score)}</span>${v.summary ? `<small>${esc(v.summary)}</small>` : ""}</span>`).join("")
+  : `<small>no vulnerabilities reported</small>`;
+const radius = n => n.type === "SoftwareComponent" || n.type === "Unresolved" ? (n.name === focus || n.offer ? 9 : 6) : 11;
 
 async function loadGraph() {
   const data = await api(`/api/graph?focus=${encodeURIComponent(focus)}&depth=${depth}`);
@@ -131,6 +155,8 @@ async function loadGraph() {
     : data.total_components > 60
       ? `${data.total_components} components in the graph. Showing local builds and what changed, drifted or was requested from a peer, with direct dependencies. Search for a component to see more.`
       : `Whole graph: ${data.nodes.length} nodes.`;
+  const offered = data.nodes.filter(n => n.offer && !(n.kinds || []).some(k => k !== "offer"));
+  if (offered.length) $("note").textContent += ` Dashed green: ${offered.map(n => n.label).join(", ")} is built by a peer but not adopted here.`;
   if (data.truncated) $("note").textContent += " (truncated)";
   firstLoad = false;
 }
@@ -153,7 +179,7 @@ function step() {
   }
   for (const e of edges) {
     const dx = e.b.x - e.a.x, dy = e.b.y - e.a.y, d = Math.sqrt(dx * dx + dy * dy) + 0.01;
-    const structural = e.type !== "depends on";
+    const structural = e.type !== "depends on" && !offerEdge(e);
     const f = (d - (structural ? rest * 1.6 : rest)) * spring * (structural ? 0.25 : 1);
     e.a.vx += dx / d * f; e.a.vy += dy / d * f; e.b.vx -= dx / d * f; e.b.vy -= dy / d * f;
   }
@@ -178,10 +204,11 @@ function draw() {
   const active = selected || hover;
   ctx.lineWidth = 1 / view.k;
   for (const e of edges) {
-    const lit = active && (e.a === active || e.b === active);
-    ctx.strokeStyle = lit ? ink : edgeCol;
-    ctx.globalAlpha = active && !lit ? 0.25 : (e.type === "depends on" ? 0.9 : 0.45);
-    ctx.setLineDash(e.type === "depends on" ? [] : [4 / view.k, 4 / view.k]);
+    const lit = active && (e.a === active || e.b === active), branch = offerEdge(e);
+    ctx.strokeStyle = branch ? (e.type === "declined" ? css("--unresolved") : css("--federated")) : lit ? ink : edgeCol;
+    ctx.globalAlpha = active && !lit ? 0.25 : (e.type === "depends on" || branch ? 0.9 : 0.45);
+    ctx.lineWidth = (branch ? 2.2 : 1) / view.k;
+    ctx.setLineDash(e.type === "depends on" ? [] : branch ? [7 / view.k, 5 / view.k] : [4 / view.k, 4 / view.k]);
     const dx = e.b.x - e.a.x, dy = e.b.y - e.a.y, d = Math.hypot(dx, dy) || 1, rb = radius(e.b) + 2;
     const tx = e.b.x - dx / d * rb, ty = e.b.y - dy / d * rb;
     ctx.beginPath(); ctx.moveTo(e.a.x, e.a.y); ctx.lineTo(tx, ty); ctx.stroke();
@@ -192,8 +219,8 @@ function draw() {
     ctx.lineTo(tx - ah * Math.cos(ang - 0.4), ty - ah * Math.sin(ang - 0.4));
     ctx.lineTo(tx - ah * Math.cos(ang + 0.4), ty - ah * Math.sin(ang + 0.4));
     ctx.fill();
-    if (lit && view.k > 0.6) {
-      ctx.globalAlpha = 1; ctx.fillStyle = muted; ctx.font = `${10 / view.k}px system-ui`;
+    if ((lit || branch) && view.k > 0.6) {
+      ctx.globalAlpha = 1; ctx.fillStyle = branch ? ctx.strokeStyle : muted; ctx.font = `${10 / view.k}px system-ui`;
       ctx.textAlign = "center"; ctx.fillText(e.type, (e.a.x + e.b.x) / 2, (e.a.y + e.b.y) / 2 - 3 / view.k);
     }
   }
@@ -210,15 +237,31 @@ function draw() {
     ctx.beginPath();
     if (n.type === "SoftwareComponent" || n.type === "Unresolved") ctx.arc(n.x, n.y, r, 0, 6.283);
     else ctx.rect(n.x - r, n.y - r * 0.75, r * 2, r * 1.5);
-    ctx.fillStyle = colour(n); ctx.fill();
+    if (offerOnly(n)) {            // a version a peer builds that this site has not adopted: hollow, dashed
+      const tone = n.offer.declined ? css("--unresolved") : css("--federated");
+      ctx.fillStyle = css("--panel"); ctx.fill();
+      ctx.setLineDash([4 / view.k, 3 / view.k]); ctx.lineWidth = 2.5 / view.k; ctx.strokeStyle = tone; ctx.stroke(); ctx.setLineDash([]);
+    } else { ctx.fillStyle = colour(n); ctx.fill(); }
+    const bad = worst(n.vulns);
+    if (bad) {                     // vulnerability badge, larger for high and critical
+      const big = rank[bad.severity] >= 3, br = (big ? 5.5 : 3.5);
+      ctx.beginPath(); ctx.arc(n.x + r * 0.8, n.y - r * 0.8, br, 0, 6.283); ctx.fillStyle = alert; ctx.fill();
+      if (big) { ctx.fillStyle = "#fff"; ctx.font = `bold ${8}px system-ui`; ctx.textAlign = "center"; ctx.fillText("!", n.x + r * 0.8, n.y - r * 0.8 + 3); }
+    }
     if ((n.kinds || []).includes("build") && (n.kinds || []).includes("operating")) {   // built and deployed
       ctx.lineWidth = 2.5 / view.k; ctx.strokeStyle = css("--operating"); ctx.stroke();
     }
     if (n.drift) { ctx.beginPath(); ctx.arc(n.x, n.y, r + 3.5, 0, 6.283); ctx.lineWidth = 2 / view.k; ctx.strokeStyle = alert; ctx.stroke(); }
     if (n === selected) { ctx.beginPath(); ctx.arc(n.x, n.y, r + 6, 0, 6.283); ctx.lineWidth = 1.5 / view.k; ctx.strokeStyle = ink; ctx.stroke(); }
-    if (labelAll || n === active || neighbour || n.name === focus || n.type !== "SoftwareComponent" || n.drift || (flashUntil.get(n.id) || 0) > now) {
-      ctx.fillStyle = ink; ctx.font = `${(n.type === "SoftwareComponent" ? 11 : 12) / Math.max(view.k, 0.75)}px system-ui`;
-      ctx.textAlign = "center"; ctx.fillText(n.label, n.x, n.y + r + 13 / Math.max(view.k, 0.75));
+    const severe = bad && rank[bad.severity] >= 3;
+    if (labelAll || n === active || neighbour || n.name === focus || n.type !== "SoftwareComponent" || n.drift || n.offer || (severe && nodes.length <= 150) || (flashUntil.get(n.id) || 0) > now) {
+      const size = (n.type === "SoftwareComponent" ? 11 : 12) / Math.max(view.k, 0.75);
+      ctx.fillStyle = ink; ctx.font = `${size}px system-ui`;
+      ctx.textAlign = "center"; ctx.fillText(n.label + (offerOnly(n) ? (n.offer.declined ? " (declined)" : " (offered)") : ""), n.x, n.y + r + 13 / Math.max(view.k, 0.75));
+      if (bad && (labelAll || n === active || n.offer || n.name === focus)) {
+        ctx.fillStyle = alert; ctx.font = `${size * 0.92}px system-ui`;
+        ctx.fillText(`${bad.id} ${bad.severity} ${bad.score}` + (n.vulns.length > 1 ? ` +${n.vulns.length - 1}` : ""), n.x, n.y + r + 13 / Math.max(view.k, 0.75) + size * 1.25);
+      }
     }
   }
   ctx.globalAlpha = 1;
@@ -281,8 +324,9 @@ async function showSelected() {
   }
   const d = await api("/api/component?name=" + encodeURIComponent(selected.name));
   box.innerHTML = `<div class="row"><b>${esc(d.name)}</b> <a data-focus="${esc(d.name)}">show neighbourhood</a></div>` +
-    d.held.map(h => `<div class="row"><span class="tag ${esc(h.kind)}">${esc(h.kind)}</span><b>${esc(h.version)}</b>
-      <small>${esc(h.label)}${h.depends_on.length ? "<br>depends on: " + h.depends_on.map(esc).join(", ") : ""}</small></div>`).join("") +
+    d.held.map(h => `<div class="row"><span class="tag ${esc(h.kind)}">${esc({federated: "from peer, in use", offer: "from peer, not adopted"}[h.kind] || h.kind)}</span><b>${esc(h.version)}</b>
+      <small>${esc(h.label)}${h.depends_on.length ? "<br>depends on: " + h.depends_on.map(esc).join(", ") : ""}</small>
+      ${(h.vulnerabilities || []).length ? `<span class="alert">${cveList(h.vulnerabilities)}</span>` : ""}</div>`).join("") +
     (d.dependents.length ? `<div class="row"><small>required by: ${d.dependents.slice(0, 25).map(esc).join(", ")}${d.dependents.length > 25 ? " …" : ""}</small></div>` : "");
 }
 
@@ -294,6 +338,42 @@ $("focus").addEventListener("input", async ev => {
   const q = ev.target.value.trim(); if (q.length < 2) return;
   const names = await api("/api/components?limit=20&q=" + encodeURIComponent(q));
   $("names").innerHTML = names.map(n => `<option value="${esc(n)}">`).join("");
+});
+
+// Offers: a peer builds a version this site has not adopted. Nothing changes until someone decides.
+let offersShown = "";
+function renderOffers(offers) {
+  const key = JSON.stringify(offers);
+  if (key === offersShown) return;                 // keep buttons stable between polls
+  offersShown = key;
+  $("offers").innerHTML = offers.length ? offers.map(o => {
+    const severe = o.vulnerabilities.some(v => rank[v.severity] >= 3);
+    return `<div class="card ${o.declined ? "declined" : severe ? "risk" : ""}">
+      <b>${esc(o.peer)}</b> now builds <a data-focus="${esc(o.component)}"><b>${esc(o.component)} ${esc(o.offered)}</b></a>.
+      This site uses <b>${esc(o.in_use)}</b>.
+      <small>Reported for ${esc(o.offered)}:</small><span class="${o.vulnerabilities.length ? "alert" : ""}">${cveList(o.vulnerabilities)}</span>
+      <small>Reported for ${esc(o.in_use)} (in use):</small><span class="${o.in_use_vulnerabilities.length ? "alert" : ""}">${cveList(o.in_use_vulnerabilities)}</span>
+      ${o.declined ? `<small>Declined ${esc(o.declined.time)}${o.declined.reason ? ": " + esc(o.declined.reason) : ""}</small>` : ""}
+      <div class="actions">
+        <button data-decide="adopt" data-component="${esc(o.component)}" data-peer="${esc(o.peer)}" data-version="${esc(o.offered)}" data-severe="${severe ? 1 : ""}">Adopt ${esc(o.offered)}</button>
+        ${o.declined ? "" : `<button data-decide="decline" data-component="${esc(o.component)}" data-peer="${esc(o.peer)}" data-version="${esc(o.offered)}" data-cves="${esc(o.vulnerabilities.map(v => v.id).join(", "))}">Decline</button>`}
+      </div></div>`;
+  }).join("") : `<div class="empty">Nothing to decide: every peer builds the version in use here.</div>`;
+}
+document.addEventListener("click", async ev => {
+  const d = ev.target.dataset || {};
+  if (!d.decide) return;
+  const body = {component: d.component, peer: d.peer};
+  if (d.decide === "adopt") {
+    if (!confirm(`Adopt ${d.component} ${d.version} from ${d.peer}?` + (d.severe ? "\n\nA high or critical vulnerability is reported for this version." : ""))) return;
+  } else {
+    const reason = prompt(`Why decline ${d.component} ${d.version}?`, d.cves ? `${d.cves} reported for ${d.version}` : "");
+    if (reason === null) return;
+    body.reason = reason;
+  }
+  const result = await api(`/api/federation/${d.decide}`, {method: "POST", body: JSON.stringify(body)});
+  if (result.error) window.alert(result.error);
+  offersShown = ""; await poll(); await loadGraph();
 });
 
 async function poll() {
@@ -308,8 +388,10 @@ async function poll() {
     $("federation").innerHTML = status.federation.length ? status.federation.map(f => `<div class="row">
       <a data-focus="${esc(f.component)}"><b>${esc(f.component)}</b></a> from ${esc(f.peer)}
       <span class="tag ${f.status === "fresh" ? "federated" : "alert"}">${esc(f.status)}</span>
-      <small>${f.version ? "version " + esc(f.version) + " · issued " + esc(f.issued) : esc(f.detail || "")}</small></div>`).join("")
+      <small>${f.version ? "in use " + esc(f.version) + (f.producer && f.producer !== f.version ? " · producer builds " + esc(f.producer) : "") + " · answered " + esc(f.issued) : ""}
+        ${f.detail ? "<br>" + esc(f.detail) : ""}</small></div>`).join("")
       : `<div class="empty">No evidence requested from other sites.</div>`;
+    renderOffers(status.offers || []);
     const events = await api("/api/changes?since=0&limit=60");
     const newest = events.length ? events[events.length - 1].seq : 0;
     $("changes").innerHTML = events.slice().reverse().map(e => `<div class="row ${e.seq > lastSeq && lastSeq ? "new" : ""}">
