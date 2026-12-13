@@ -301,22 +301,27 @@ function frame() {
 }
 
 // Pointer handling: drag a node, pan the background, wheel to zoom, click to select.
-let dragNode = null, panning = false, last = null, moved = false;
+let dragNode = null, panning = false, last = null, moved = false, down = null;
 function toWorld(ev) {
   const r = canvas.getBoundingClientRect();
   return {x: (ev.clientX - r.left - r.width / 2 - view.x) / view.k, y: (ev.clientY - r.top - r.height / 2 - view.y) / view.k};
 }
 function pick(ev) {
   const p = toWorld(ev); let best = null, bestD = Infinity;
-  for (const n of nodes) { const d = Math.hypot(n.x - p.x, n.y - p.y); if (d < radius(n) + 6 / view.k && d < bestD) { best = n; bestD = d; } }
+  for (const n of nodes) { const d = Math.hypot(n.x - p.x, n.y - p.y); if (d < radius(n) + (isMatch(n) ? 10 : 6) / view.k && d < bestD) { best = n; bestD = d; } }
   return best;
 }
 canvas.addEventListener("pointerdown", ev => {
-  canvas.setPointerCapture(ev.pointerId); moved = false; last = {x: ev.clientX, y: ev.clientY};
+  canvas.setPointerCapture(ev.pointerId); moved = false; last = {x: ev.clientX, y: ev.clientY}; down = {x: ev.clientX, y: ev.clientY};
   dragNode = pick(ev); panning = !dragNode; fitted = true; canvas.classList.add("dragging");
 });
 canvas.addEventListener("pointermove", ev => {
-  if (dragNode) { const p = toWorld(ev); dragNode.x = p.x; dragNode.y = p.y; heat = Math.max(heat, 0.3); moved = true; }
+  if (dragNode) {
+    // A click on a trackpad nearly always moves the pointer a little. Only a real drag moves
+    // the node; anything smaller stays a click, so the node is selected.
+    if (!moved && down && Math.hypot(ev.clientX - down.x, ev.clientY - down.y) < 4) return;
+    const p = toWorld(ev); dragNode.x = p.x; dragNode.y = p.y; heat = Math.max(heat, 0.3); moved = true;
+  }
   else if (panning) { view.x += ev.clientX - last.x; view.y += ev.clientY - last.y; if (Math.hypot(ev.clientX - last.x, ev.clientY - last.y) > 1) moved = true; last = {x: ev.clientX, y: ev.clientY}; }
   else hover = pick(ev);
 });
