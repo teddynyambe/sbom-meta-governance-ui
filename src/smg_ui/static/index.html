@@ -62,6 +62,8 @@
   .sev.critical, .sev.high { color: var(--alert); } .sev.medium { color: var(--operating); } .sev.low, .sev.none { color: var(--muted); }
   #legend i.ring { background: transparent; border: 2px dashed var(--federated); }
   #legend i.badge { background: var(--alert); width: 8px; height: 8px; }
+  #legend i.cve { background: var(--alert); transform: rotate(45deg); border-radius: 1px; width: 9px; height: 9px; }
+  #legend i.match { background: transparent; border: 2px solid var(--alert); transform: rotate(45deg); border-radius: 1px; width: 6px; height: 6px; }
   .empty { color: var(--muted); font-size: 13px; }
   .new { animation: flash 2.5s ease-out; }
   @keyframes flash { from { background: color-mix(in srgb, var(--flash) 45%, transparent); } to { background: transparent; } }
@@ -95,6 +97,8 @@
       <span><i style="border:2px solid var(--alert)"></i>version drift</span>
       <span><i class="ring"></i>offered by a peer, not adopted</span>
       <span><i class="badge"></i>vulnerability reported</span>
+      <span><i class="cve"></i>vulnerability (CVE)</span>
+      <span><i class="match"></i>match: joins a component to a vulnerability</span>
     </div>
   </div>
   <aside>
@@ -117,7 +121,10 @@ let nodes = [], edges = [], byId = new Map();
 let view = {x: 0, y: 0, k: 1}, focus = "", depth = 1, lastSeq = 0, firstLoad = true;
 let selected = null, hover = null, heat = 1, flashUntil = new Map();
 
+const isVuln = n => n.type === "Vulnerability", isMatch = n => n.type === "ComponentVulnerabilityMatch";
+const matchEdge = e => e.type === "matchesComponent" || e.type === "matchesVulnerability";
 function colour(n) {
+  if (isVuln(n) || isMatch(n)) return css("--alert");
   if (n.type === "Unresolved") return css("--unresolved");
   if (n.type !== "SoftwareComponent") return css("--struct");
   const kinds = n.kinds || [];
@@ -132,7 +139,7 @@ const offerEdge = e => e.type === "available, not adopted" || e.type === "declin
 const cveList = vulns => (vulns || []).length ? vulns.map(v => `<span class="cve"><a href="https://nvd.nist.gov/vuln/detail/${encodeURIComponent(v.id)}" target="_blank" rel="noopener">${esc(v.id)}</a>
     <span class="sev ${esc(v.severity)}">${esc(v.severity)} ${esc(v.score)}</span>${v.summary ? `<small>${esc(v.summary)}</small>` : ""}</span>`).join("")
   : `<small>no vulnerabilities reported</small>`;
-const radius = n => n.type === "SoftwareComponent" || n.type === "Unresolved" ? (n.name === focus || n.offer ? 9 : 6) : 11;
+const radius = n => isVuln(n) ? 9 : isMatch(n) ? 5 : n.type === "SoftwareComponent" || n.type === "Unresolved" ? (n.name === focus || n.offer ? 9 : 6) : 11;
 
 async function loadGraph() {
   const data = await api(`/api/graph?focus=${encodeURIComponent(focus)}&depth=${depth}`);
@@ -207,10 +214,11 @@ function draw() {
   ctx.lineWidth = 1 / view.k;
   for (const e of edges) {
     const lit = active && (e.a === active || e.b === active), branch = offerEdge(e);
-    ctx.strokeStyle = branch ? (e.type === "declined" ? css("--unresolved") : css("--federated")) : lit ? ink : edgeCol;
-    ctx.globalAlpha = active && !lit ? 0.25 : (e.type === "depends on" || branch ? 0.9 : 0.45);
-    ctx.lineWidth = (branch ? 2.2 : 1) / view.k;
-    ctx.setLineDash(e.type === "depends on" ? [] : branch ? [7 / view.k, 5 / view.k] : [4 / view.k, 4 / view.k]);
+    const viaMatch = matchEdge(e);
+    ctx.strokeStyle = viaMatch ? alert : branch ? (e.type === "declined" ? css("--unresolved") : css("--federated")) : lit ? ink : edgeCol;
+    ctx.globalAlpha = active && !lit ? 0.25 : (e.type === "depends on" || branch || viaMatch ? 0.9 : 0.45);
+    ctx.lineWidth = (branch ? 2.2 : viaMatch ? 1.4 : 1) / view.k;
+    ctx.setLineDash(e.type === "depends on" || viaMatch ? [] : branch ? [7 / view.k, 5 / view.k] : [4 / view.k, 4 / view.k]);
     const dx = e.b.x - e.a.x, dy = e.b.y - e.a.y, d = Math.hypot(dx, dy) || 1, rb = radius(e.b) + 2;
     const tx = e.b.x - dx / d * rb, ty = e.b.y - dy / d * rb;
     ctx.beginPath(); ctx.moveTo(e.a.x, e.a.y); ctx.lineTo(tx, ty); ctx.stroke();
@@ -221,8 +229,8 @@ function draw() {
     ctx.lineTo(tx - ah * Math.cos(ang - 0.4), ty - ah * Math.sin(ang - 0.4));
     ctx.lineTo(tx - ah * Math.cos(ang + 0.4), ty - ah * Math.sin(ang + 0.4));
     ctx.fill();
-    if ((lit || branch) && view.k > 0.6) {
-      ctx.globalAlpha = 1; ctx.fillStyle = branch ? ctx.strokeStyle : muted; ctx.font = `${10 / view.k}px system-ui`;
+    if ((lit || branch || viaMatch) && view.k > 0.6) {
+      ctx.globalAlpha = 1; ctx.fillStyle = branch || viaMatch ? ctx.strokeStyle : muted; ctx.font = `${10 / view.k}px system-ui`;
       ctx.textAlign = "center"; ctx.fillText(e.type, (e.a.x + e.b.x) / 2, (e.a.y + e.b.y) / 2 - 3 / view.k);
     }
   }
@@ -237,9 +245,12 @@ function draw() {
       ctx.fillStyle = flash; ctx.globalAlpha *= 0.55; ctx.fill(); ctx.globalAlpha = 1;
     }
     ctx.beginPath();
-    if (n.type === "SoftwareComponent" || n.type === "Unresolved") ctx.arc(n.x, n.y, r, 0, 6.283);
+    if (isVuln(n) || isMatch(n)) { ctx.moveTo(n.x, n.y - r); ctx.lineTo(n.x + r, n.y); ctx.lineTo(n.x, n.y + r); ctx.lineTo(n.x - r, n.y); ctx.closePath(); }
+    else if (n.type === "SoftwareComponent" || n.type === "Unresolved") ctx.arc(n.x, n.y, r, 0, 6.283);
     else ctx.rect(n.x - r, n.y - r * 0.75, r * 2, r * 1.5);
-    if (offerOnly(n)) {            // a version a peer builds that this site has not adopted: hollow, dashed
+    if (isMatch(n)) {              // the match between a component and a vulnerability: hollow
+      ctx.fillStyle = css("--panel"); ctx.fill(); ctx.lineWidth = 2 / view.k; ctx.strokeStyle = alert; ctx.stroke();
+    } else if (offerOnly(n)) {            // a version a peer builds that this site has not adopted: hollow, dashed
       const tone = n.offer.declined ? css("--unresolved") : css("--federated");
       ctx.fillStyle = css("--panel"); ctx.fill();
       ctx.setLineDash([4 / view.k, 3 / view.k]); ctx.lineWidth = 2.5 / view.k; ctx.strokeStyle = tone; ctx.stroke(); ctx.setLineDash([]);
@@ -260,7 +271,11 @@ function draw() {
       const size = (n.type === "SoftwareComponent" ? 11 : 12) / Math.max(view.k, 0.75);
       ctx.fillStyle = ink; ctx.font = `${size}px system-ui`;
       ctx.textAlign = "center"; ctx.fillText(n.label + (offerOnly(n) ? (n.offer.declined ? " (declined)" : " (offered)") : ""), n.x, n.y + r + 13 / Math.max(view.k, 0.75));
-      if (bad && (labelAll || n === active || n.offer || n.name === focus)) {
+      if (isVuln(n) && n.severity) {
+        ctx.fillStyle = alert; ctx.font = `${size * 0.92}px system-ui`;
+        ctx.fillText(`${n.severity} ${n.score ?? ""}`, n.x, n.y + r + 13 / Math.max(view.k, 0.75) + size * 1.25);
+      }
+      if (bad && !n.vuln_nodes && (labelAll || n === active || n.offer || n.name === focus)) {
         ctx.fillStyle = alert; ctx.font = `${size * 0.92}px system-ui`;
         ctx.fillText(`${bad.id} ${bad.severity} ${bad.score}` + (n.vulns.length > 1 ? ` +${n.vulns.length - 1}` : ""), n.x, n.y + r + 13 / Math.max(view.k, 0.75) + size * 1.25);
       }
@@ -321,6 +336,18 @@ async function showSelected() {
   const box = $("selected");
   if (!selected) { box.className = "empty"; box.textContent = "Click a node."; return; }
   box.className = "";
+  if (isVuln(selected)) {
+    box.innerHTML = `<div class="row"><b>${esc(selected.cve)}</b><small>ssc:Vulnerability</small>
+      <span class="alert">${cveList([{id: selected.cve, severity: selected.severity, score: selected.score}])}</span></div>`; return;
+  }
+  if (isMatch(selected)) {
+    box.innerHTML = `<div class="row"><b>match</b><small>ssc:ComponentVulnerabilityMatch</small></div>
+      <div class="row"><small>ssc:matchesComponent</small><b>${esc(selected.component)}</b></div>
+      <div class="row"><small>ssc:matchesVulnerability</small><b>${esc(selected.cve)}</b></div>
+      <div class="row"><small>ssc:matchMethod</small>${esc(selected.method || "not recorded")}</div>
+      <div class="row"><small>VEX status (ssc:hasVEXStatus)</small>${esc(selected.vex_status || "not recorded")}</div>
+      <div class="row"><small>A component is never linked to a vulnerability directly. The match records how the two were matched and whether the component is actually affected.</small></div>`; return;
+  }
   if (!selected.name || selected.type === "Unresolved") {
     box.innerHTML = `<div class="row"><b>${esc(selected.label)}</b><small>${esc(selected.type)}</small></div>`; return;
   }
