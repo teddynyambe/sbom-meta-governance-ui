@@ -40,7 +40,7 @@ ssh -L 8760:localhost:8750 build-server.example.org
 | Purple rectangle | a build, image, target device or peer site |
 | Hollow circle, green dashed outline | a version a peer now builds that this site has **not adopted** (an offer) |
 | Green dashed arrow | *available, not adopted*: from the component that uses the adopted version to the offered one |
-| Grey dashed outline and arrow | an offer that was declined |
+| Grey dashed outline and arrow | an offer that was declined. Not drawn unless the **declined** box in the toolbar is ticked; the decision stays in the Decisions panel |
 | Red badge, red line of text | a vulnerability is reported for this version (`!` for high and critical) |
 | Red diamond | a vulnerability (`ssc:Vulnerability`), labelled with its CVE id, severity and score |
 | Small hollow red diamond | a match (`ssc:ComponentVulnerabilityMatch`): the record that joins a component to a vulnerability. Its two red arrows are the ontology's properties, `matchesComponent` and `matchesVulnerability`. Click it for the match method and VEX status |

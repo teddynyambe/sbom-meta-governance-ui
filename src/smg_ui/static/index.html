@@ -81,6 +81,7 @@
     <select id="depth" title="How many dependency steps to show">
       <option value="1">1 step</option><option value="2">2 steps</option><option value="3">3 steps</option>
     </select>
+    <label title="Also draw offers this site declined"><input type="checkbox" id="declined"> declined</label>
     <button type="submit">Show</button>
     <button type="button" id="overview">Overview</button>
   </form>
@@ -142,7 +143,7 @@ const cveList = vulns => (vulns || []).length ? vulns.map(v => `<span class="cve
 const radius = n => isVuln(n) ? 9 : isMatch(n) ? 5 : n.type === "SoftwareComponent" || n.type === "Unresolved" ? (n.name === focus || n.offer ? 9 : 6) : 11;
 
 async function loadGraph() {
-  const data = await api(`/api/graph?focus=${encodeURIComponent(focus)}&depth=${depth}`);
+  const data = await api(`/api/graph?focus=${encodeURIComponent(focus)}&depth=${depth}${$("declined").checked ? "&declined=1" : ""}`);
   const old = byId;
   byId = new Map();
   nodes = data.nodes.map(n => {
@@ -447,6 +448,7 @@ async function poll() {
 const params = new URLSearchParams(location.search);
 if (params.get("focus")) { focus = params.get("focus"); $("focus").value = focus; }
 if (["1", "2", "3"].includes(params.get("depth"))) { depth = +params.get("depth"); $("depth").value = depth; }
+$("declined").addEventListener("change", loadGraph);
 loadGraph().then(() => { frame(); poll(); setInterval(poll, 2000); });
 </script>
 </body>
